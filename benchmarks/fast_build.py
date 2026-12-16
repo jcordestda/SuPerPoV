@@ -18,7 +18,7 @@ def prepare_triangle_template(triangles):
     triangles = np.asarray(triangles, dtype=np.intc)
     if triangles.ndim != 2 or triangles.shape[1] != 3:
         raise ValueError("Expected Delaunay triangles with shape (n, 3)")
-    vertex_batch = np.unique(triangles)[None, :]
+    vertex_batch = np.stack([np.unique(triangles)])
     template = gd.SimplexTree()
     template.insert_batch(triangles.T, np.full(triangles.shape[0], np.inf))
     template.reset_filtration(-np.inf, min_dim=1)

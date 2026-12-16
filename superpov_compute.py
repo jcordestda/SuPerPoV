@@ -255,7 +255,7 @@ class DailyAnalyzer:
         import gudhi as gd
         templates = []
         for triangles in self._triangles:
-            vertices = np.unique(triangles)[None, :]
+            vertices = np.stack([np.unique(triangles)])
             tree = gd.SimplexTree()
             tree.insert_batch(triangles.T, np.full(len(triangles), np.inf))
             # Batch insertion lowers vertices; repair raises higher simplices.

@@ -4,7 +4,6 @@ import contextlib
 import importlib
 import io
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -75,7 +74,7 @@ class CPUBenchmarkTests(unittest.TestCase):
             self.assertEqual(run['warmup_date'], DATES[1])
             self.assertEqual(set(run['seconds']), set(self.benchmark.CASES))
             self.assertTrue(all(seconds >= 0 for seconds in run['seconds'].values()))
-            self.assertEqual(run['outputs']['planar_cli_disk_hit'], EXPECTED)
+            self.assertEqual(run['outputs']['homegrown_cli_disk_hit'], EXPECTED)
 
     def test_later_matching_repeat_does_not_hide_candidate_mismatch(self):
         class OnceWrong(AnalyzerFixture):
@@ -114,14 +113,13 @@ class CPUBenchmarkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             runs, creation = self.run_trials(directory, analyzer=WrongWarmDirect, repeats=1)
         self.assertTrue(runs[0]['verification']['direct_fresh_exact'])
-        self.assertTrue(runs[0]['verification']['planar_warm_different_day_exact'])
+        self.assertTrue(runs[0]['verification']['homegrown_warm_different_day_exact'])
         self.assertFalse(runs[0]['verification']['direct_warm_different_day_exact'])
         self.assertFalse(self.benchmark.report_passed(runs, creation, True, True))
 
-    def test_malformed_compiler_environment_does_not_block_metadata(self):
-        with patch.dict(os.environ, {'CXX': '"'}):
-            metadata = self.benchmark.native_build_metadata()
-        self.assertIsNone(metadata['compiler_version_available_at_benchmark'])
+    def test_backend_metadata_names_the_scan_engine(self):
+        metadata = self.benchmark.backend_metadata()
+        self.assertIn(metadata['scan_backend'], ('numba', 'python'))
 
     def test_cli_checks_every_score_and_date(self):
         for key, wrong in [('depths', [2., 99.]), ('split', 99.),
@@ -133,7 +131,7 @@ class CPUBenchmarkTests(unittest.TestCase):
                     return payload
 
                 runs, creation = self.run_trials(directory, cli=wrong_cli, repeats=1)
-                self.assertFalse(runs[0]['verification']['planar_cli_disk_hit_exact'])
+                self.assertFalse(runs[0]['verification']['homegrown_cli_disk_hit_exact'])
                 self.assertFalse(self.benchmark.report_passed(runs, creation, True, True))
 
     def test_cache_creation_is_also_verified_against_original(self):
@@ -153,13 +151,13 @@ class CPUBenchmarkTests(unittest.TestCase):
         self.assertFalse(creation['verification']['passed'])
         self.assertFalse(self.benchmark.report_passed(runs, creation, True, True))
 
-    def test_subprocess_receives_explicit_planar_and_cache_arguments(self):
+    def test_subprocess_receives_explicit_homegrown_and_cache_arguments(self):
         script = '''import argparse, json
 p = argparse.ArgumentParser()
 p.add_argument('--file', nargs='+', required=True)
 p.add_argument('--dates', nargs='+', required=True)
 p.add_argument('--resolution', nargs=2, required=True)
-p.add_argument('--method', choices=['planar'], required=True)
+p.add_argument('--method', choices=['homegrown'], required=True)
 p.add_argument('--cache-dir', required=True)
 p.add_argument('--pressure', type=float, required=True)
 a = p.parse_args()
@@ -176,11 +174,7 @@ print(json.dumps({'date': a.dates[0], 'depths': [2., 1.], 'split': .25,
                     DATES[0], ['input.tsv'], (46, 180), Path(directory), pressure=10.)
         self.assertEqual(payload, cli_fixture(DATES[0], [], (), None))
 
-    def test_real_planar_cli_cache_hit_matches_complete_original_result(self):
-        import superpov_planar
-
-        if not superpov_planar.native_available():
-            self.skipTest('Explicit native build required for the planar CLI integration check')
+    def test_real_homegrown_cli_cache_hit_matches_complete_original_result(self):
         resolution = (4, 8)
         days = [*DATES, '1965-11-03']
         values = 30000. + np.random.default_rng(3).integers(0, 2000, (3, 32))
@@ -197,7 +191,7 @@ print(json.dumps({'date': a.dates[0], 'depths': [2., 1.], 'split': .25,
             data = Path(directory, 'winter.tsv')
             cache = Path(directory, 'cache')
             frame.to_csv(data, sep='\t', index=False)
-            self.benchmark.load_analyzer_class()(resolution, method='planar', cache_dir=cache).compute_data(
+            self.benchmark.load_analyzer_class()(resolution, method='homegrown', cache_dir=cache).compute_data(
                 DATES[0], [data], pressure=10.)
             payload = self.benchmark.run_cli(DATES[1], [data], resolution, cache, pressure=10.)
             expected = original(DATES[1], [str(data)], resolution)
@@ -211,7 +205,7 @@ print(json.dumps({'date': a.dates[0], 'depths': [2., 1.], 'split': .25,
             data.write_text('keep input')
             alias = Path(directory, 'alias.json')
             alias.hardlink_to(data)
-            for output in (data, alias, ROOT / 'superpov_planar.cpp'):
+            for output in (data, alias, ROOT / 'superpov' / 'persistence.py'):
                 with self.subTest(output=output.name), contextlib.redirect_stderr(io.StringIO()):
                     with self.assertRaises(SystemExit):
                         self.benchmark.parse_args(['--file', str(data), '--output', str(output)])
@@ -233,7 +227,7 @@ print(json.dumps({'date': a.dates[0], 'depths': [2., 1.], 'split': .25,
 
             with patch.object(self.benchmark, 'load_analyzer_class', return_value=AnalyzerFixture), \
                     patch.object(self.benchmark, 'source_hashes', return_value={}), \
-                    patch.object(self.benchmark, 'native_build_metadata', return_value={}), \
+                    patch.object(self.benchmark, 'backend_metadata', return_value={}), \
                     patch.object(self.benchmark, 'run_timing_trials', side_effect=mutate_input), \
                     contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaises(SystemExit):

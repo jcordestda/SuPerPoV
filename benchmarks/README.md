@@ -1,13 +1,65 @@
 # Daily calculation caching and persistence benchmarks
 
-The application now uses `superpov_compute.DailyAnalyzer` for its plotted field
+> **File layout note (December 2026):** the engine moved into the `superpov/` package
+> (`superpov_compute.py` is now `superpov/compute.py`, and likewise for `cache`, `planar.py`
+> and `planar.cpp`), and `SuPerPoV3.1.0.py` is now `SuPerPoV.py`. The code is unchanged.
+> The JSON files in `results/` were recorded before the move, so they still list the old names.
+
+## Homegrown persistence, no GUDHI (December 2026)
+
+`superpov/persistence.py` now computes every persistence diagram the program
+uses. It is the dual union-find described in the next section (each triangle is
+born at its lowest corner, each edge joins its two triangles at its lower end,
+the elder rule turns merges into `(high, low)` bars), written in Python and
+compiled by Numba when available. Bars are returned longest first and, for equal
+lifetimes, higher `low` first: the order in which GUDHI's cohomology algorithm
+records them (by death simplex), so the displacement score picks the same bar on
+tied days. GUDHI is needed only by the tests and these benchmarks. The optional
+C++ backend (`planar.cpp`) was removed: the Numba scan matches its speed and runs
+on Windows without a compiler. The sections below describe the earlier engines
+and keep their recorded numbers.
+
+`compare_homegrown.py` checks every date of each winter file: both full diagrams
+must equal GUDHI's bar for bar, and depths, split and displacement must agree to
+3 decimals; `--original-every N` also runs the original published function.
+
+```bash
+python benchmarks/compare_homegrown.py --files ../gph_10hPa/*.txt --original-every 10
+```
+
+Results on 20 synthetic winters (two sets: one noisy with many small bars, one
+smooth with displaced and split vortices; winters 1965-66 and 1979-80; 2, 5, 10,
+50 and 100 hPa; 46 x 180): 3,630 days and 7,260 diagrams identical to GUDHI,
+including order; the original function matched exactly on all 380 days checked.
+Ties in the leading bar are covered by `tests/test_persistence.py` (25 tied
+fields) and the tie regression fixture. These were synthetic fields, so run the
+script once on the real data to confirm.
+
+Median time per day on an already prepared analyzer (Linux, 4 CPUs, Python 3.13,
+numba 0.68.1, gudhi 3.13.0):
+
+| Engine | Per day |
+| --- | ---: |
+| Homegrown with Numba (default) | 7.4–8.8 ms |
+| C++ backend, before removal | 6.4–8.9 ms |
+| Homegrown, plain Python (no Numba) | 40.6–52.4 ms |
+| GUDHI direct | 53.8–66.8 ms |
+
+A 31-day window at five pressures (155 days) on one analyzer took 1.06 s with
+Numba, 5.09 s without, and 9.40 s with GUDHI. Numba compiles the scan once
+(about 0.5 s) and caches it in `superpov/__pycache__`; each later launch spends
+about 0.3 s importing Numba.
+
+## Earlier engines
+
+The application now uses `superpov.compute.DailyAnalyzer` for its plotted field
 and daily scores. The original `compute_data` function and its helpers remain
 unchanged as a numerical and timing reference. These tools measure complete
 calculation calls as well as the individual topology improvements.
 
-## Planar CPU backend and persistent cache
+## Planar CPU backend and persistent cache (C++ backend since removed)
 
-`superpov_planar.cpp` computes the required features by merging components of
+`superpov/planar.cpp` computes the required features by merging components of
 an ascending dual graph. Each original triangle becomes a dual vertex born at
 its minimum height; each primal edge supplies a dual connection at the minimum
 of its two endpoint heights. Boundary edges connect to a common exterior
@@ -83,16 +135,16 @@ the actual original function on the three timed dates. Numeric equality is
 established for this winter and dependency environment; extended persistence
 can round other inputs differently, as discussed below.
 
-Reproduce the new measurements and full-diagram validation:
+Reproduce the measurements and full-diagram validation (these scripts now
+measure the homegrown engine where they measured the C++ one):
 
 ```bash
-benchmarks/.venv/bin/python superpov_planar.py --build
 benchmarks/.venv/bin/python benchmarks/compare_cpu.py \
   --file gph_winter_1965.txt --repeats 3 \
   --output benchmarks/results/cpu_comparison.json
 benchmarks/.venv/bin/python benchmarks/compare_daily.py \
-  --file gph_winter_1965.txt --method planar --validation-only \
-  --output benchmarks/results/planar_validation.json
+  --file gph_winter_1965.txt --method homegrown --validation-only \
+  --output benchmarks/results/homegrown_validation.json
 ```
 
 `compare_cpu.py` checks every repetition against the actual original function,
@@ -189,7 +241,7 @@ these experiments runs on the CPU.
 ## What the original profile measures
 
 `profile_cpu.py` extracts `correct_df`, `date_index_returner`, and `compute_data`
-from `SuPerPoV3.1.0.py` using Python's AST. It executes their original statements
+from `SuPerPoV.py` using Python's AST. It executes their original statements
 without importing the GUI or executing the application's main section. A second
 copy wraps contiguous statements in timers and verifies that its complete output
 equals the original output. It rejects source changes that invalidate the stage

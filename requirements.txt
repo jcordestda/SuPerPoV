@@ -1,0 +1,12 @@
+# Packages needed to run SuPerPoV.py (Tkinter ships with Python).
+# Exact versions used for the benchmarks: benchmarks/requirements.txt
+numpy
+scipy
+pandas
+matplotlib
+geopy
+# Optional but recommended: makes the persistence step about 5x faster.
+# Without it the same code runs as plain Python.
+numba
+# GUDHI is no longer needed to run SuPerPoV. The tests and benchmarks use it
+# only as a reference: python -m pip install -r benchmarks/requirements.txt

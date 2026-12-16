@@ -35,17 +35,18 @@ def load_analyzer_class():
     """Allow direct script execution without importing the GUI application."""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from superpov_compute import DailyAnalyzer
+    from superpov.compute import DailyAnalyzer
     return DailyAnalyzer
 
 
 def source_hashes():
     """Identify the actual source files without publishing machine paths."""
-    paths = [profile_cpu.SOURCE_PATH, ROOT / 'superpov_compute.py', Path(__file__),
+    package = ROOT / 'superpov'
+    paths = [profile_cpu.SOURCE_PATH, package / 'compute.py', Path(__file__),
              Path(profile_cpu.__file__), Path(persistence.__file__),
              ROOT / 'benchmarks' / 'fast_build.py',
-             ROOT / 'benchmarks' / 'input_validation.py', ROOT / 'superpov_cache.py',
-             ROOT / 'superpov_planar.py', ROOT / 'superpov_planar.cpp']
+             ROOT / 'benchmarks' / 'input_validation.py', package / 'cache.py',
+             package / 'persistence.py']
     return {path.name: profile_cpu.warm_file_and_hash(path) for path in paths}
 
 
@@ -164,7 +165,7 @@ def parse_args():
     parser.add_argument('--file', type=Path, required=True, help='One 46 x 180 single-pressure winter TSV')
     parser.add_argument('--dates', nargs='+', help='Timed dates; default: November 1, December 23, April 30 of 1965/66')
     parser.add_argument('--repeats', type=int, default=3)
-    parser.add_argument('--method', choices=('auto', 'planar', 'direct', 'extended'), default='direct',
+    parser.add_argument('--method', choices=('auto', 'homegrown', 'direct', 'extended'), default='direct',
                         help='Candidate persistence method; default: direct')
     parser.add_argument('--validate-all', action='store_true', help='Also compare both full diagrams on every input date')
     parser.add_argument('--validation-only', action='store_true', help='Validate every input date without timing or original-function calls')
@@ -180,7 +181,7 @@ def parse_args():
     args.file = args.file.resolve()
     try:
         args.output = validate_output_path(
-            args.output, (args.file, profile_cpu.SOURCE_PATH, ROOT / 'superpov_compute.py', Path(__file__)))
+            args.output, (args.file, profile_cpu.SOURCE_PATH, ROOT / 'superpov' / 'compute.py', Path(__file__)))
     except ValueError as error:
         parser.error(str(error))
     args.dates = [] if args.validation_only else (args.dates or list(DEFAULT_DATES))

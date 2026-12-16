@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Compare the original CPU calculation, engine methods, cache, and real CLI.
 
-    python superpov_planar.py --build
     python benchmarks/compare_cpu.py --file gph_winter_1965.txt --output results.json
 
-All trials are sequential and use warm filesystem caches. Build the native
-planar backend before running: compilation is excluded from these timings.
+All trials are sequential and use warm filesystem caches. The homegrown engine
+compiles its Numba scan (when Numba is installed) before any timed trial.
 Persistent-cache creation is measured separately in a temporary directory.
 """
 
@@ -27,18 +26,19 @@ import profile_cpu
 
 
 ROOT = Path(__file__).resolve().parents[1]
-COMPUTE_PATH = ROOT / 'superpov_compute.py'
+PACKAGE = ROOT / 'superpov'
+COMPUTE_PATH = PACKAGE / 'compute.py'
 RESOLUTION = compare_daily.RESOLUTION
 DEFAULT_DATES = compare_daily.DEFAULT_DATES
 persistence = compare_daily.persistence
 load_analyzer_class = compare_daily.load_analyzer_class
-CASES = ('original', 'direct_fresh', 'planar_fresh', 'planar_disk_hit',
-         'direct_warm_different_day', 'planar_warm_different_day', 'planar_cli_disk_hit')
+CASES = ('original', 'direct_fresh', 'homegrown_fresh', 'homegrown_disk_hit',
+         'direct_warm_different_day', 'homegrown_warm_different_day', 'homegrown_cli_disk_hit')
 
 
 def source_paths():
-    return (profile_cpu.SOURCE_PATH, COMPUTE_PATH, ROOT / 'superpov_cache.py',
-            ROOT / 'superpov_planar.py', ROOT / 'superpov_planar.cpp', Path(__file__),
+    return (profile_cpu.SOURCE_PATH, COMPUTE_PATH, PACKAGE / 'cache.py',
+            PACKAGE / 'persistence.py', Path(__file__),
             Path(compare_daily.__file__), Path(profile_cpu.__file__),
             Path(persistence.__file__), ROOT / 'benchmarks' / 'fast_build.py',
             ROOT / 'benchmarks' / 'input_validation.py')
@@ -52,32 +52,23 @@ def cache_bytes(directory):
     return sum(path.stat().st_size for path in Path(directory).rglob('*') if path.is_file())
 
 
-def native_build_metadata():
-    """Report the available compiler; never compile inside timing trials."""
-    command = []
+def backend_metadata():
+    """Report which engine runs the homegrown scan (Numba or plain Python)."""
+    from superpov import persistence as homegrown
     try:
-        command = shlex.split(os.environ.get('CXX', 'c++'))
-        result = subprocess.run(command + ['--version'], capture_output=True,
-                                text=True, check=True)
-        version = result.stdout.splitlines()[0]
-    except (OSError, subprocess.CalledProcessError, IndexError, ValueError):
-        version = None
-    return {
-        'build_command': 'python superpov_planar.py --build',
-        'build_flags': ['-std=c++11', '-O3', '-DNDEBUG', '-fPIC',
-                        '-dynamiclib' if sys.platform == 'darwin' else '-shared'],
-        'scope': 'Native backend must be explicitly prebuilt; compilation is excluded from all timings',
-        'compiler_available_at_benchmark': Path(command[0]).name if command else None,
-        'compiler_version_available_at_benchmark': version,
-        'compiler_note': 'Available compiler is recorded for reproducibility; this does not independently attest which compiler produced a pre-existing binary',
-    }
+        from importlib.metadata import version
+        numba_version = version('numba')
+    except Exception:
+        numba_version = None
+    return {'scan_backend': homegrown.backend(), 'numba': numba_version,
+            'scope': 'Numba compiles once (cached in superpov/__pycache__) before timed trials'}
 
 
 def run_cli(date, txt_files, resolution, cache_dir, pressure=None):
     """Launch a complete new Python process and parse its single JSON result."""
     command = [sys.executable, str(COMPUTE_PATH), '--file', *map(str, txt_files),
                '--dates', date, '--resolution', *map(str, resolution),
-               '--method', 'planar', '--cache-dir', str(cache_dir)]
+               '--method', 'homegrown', '--cache-dir', str(cache_dir)]
     if pressure is not None:
         command += ['--pressure', str(pressure)]
     completed = subprocess.run(command, capture_output=True, text=True, check=True)
@@ -103,7 +94,7 @@ def run_timing_trials(original, analyzer_factory, txt_files, resolution, dates,
         raise ValueError('Persistent-cache creation requires an empty cache directory')
 
     started = time.perf_counter()
-    analyzer = analyzer_factory(resolution=resolution, method='planar', cache_dir=cache_dir)
+    analyzer = analyzer_factory(resolution=resolution, method='homegrown', cache_dir=cache_dir)
     prepared = analyzer.compute_data(dates[0], txt_files, pressure=pressure)
     creation_seconds = time.perf_counter() - started
     del analyzer
@@ -120,8 +111,8 @@ def run_timing_trials(original, analyzer_factory, txt_files, resolution, dates,
             elapsed, outputs = {}, {}
             cli_payload = None
             for case in order:
-                if case in ('direct_warm_different_day', 'planar_warm_different_day'):
-                    method = 'direct' if case == 'direct_warm_different_day' else 'planar'
+                if case in ('direct_warm_different_day', 'homegrown_warm_different_day'):
+                    method = 'direct' if case == 'direct_warm_different_day' else 'homegrown'
                     analyzer = analyzer_factory(resolution=resolution, method=method, cache_dir=None)
                     analyzer.compute_data(seed, txt_files, pressure=pressure)
                     started = time.perf_counter()
@@ -132,14 +123,14 @@ def run_timing_trials(original, analyzer_factory, txt_files, resolution, dates,
                     started = time.perf_counter()
                     output = original(date, txt_files, resolution)
                     elapsed[case] = time.perf_counter() - started
-                elif case == 'planar_cli_disk_hit':
+                elif case == 'homegrown_cli_disk_hit':
                     started = time.perf_counter()
                     cli_payload = cli_runner(date, txt_files, resolution, cache_dir, pressure=pressure)
                     elapsed[case] = time.perf_counter() - started
                     output = [cli_payload['depths'], cli_payload['split'], cli_payload['displacement']]
                 else:
-                    method = 'direct' if case == 'direct_fresh' else 'planar'
-                    directory = cache_dir if case == 'planar_disk_hit' else None
+                    method = 'direct' if case == 'direct_fresh' else 'homegrown'
+                    directory = cache_dir if case == 'homegrown_disk_hit' else None
                     started = time.perf_counter()
                     analyzer = analyzer_factory(resolution=resolution, method=method, cache_dir=directory)
                     output = analyzer.compute_data(date, txt_files, pressure=pressure)
@@ -149,7 +140,7 @@ def run_timing_trials(original, analyzer_factory, txt_files, resolution, dates,
             first_original.setdefault(date, outputs['original'])
             checks = {case + '_exact': outputs[case] == outputs['original']
                       for case in CASES if case != 'original'}
-            checks['planar_cli_disk_hit_exact'] &= cli_payload['date'] == date
+            checks['homegrown_cli_disk_hit_exact'] &= cli_payload['date'] == date
             checks['original_repeat_exact'] = outputs['original'] == first_original[date]
             checks['passed'] = all(checks.values())
             run = {'date': date, 'repeat': repeat + 1, 'warmup_date': seed,
@@ -178,10 +169,10 @@ def summarize_timings(runs):
             'cases': cases,
             'speedup_from_original_medians': {
                 case: baseline / cases[case]['median_seconds'] for case in CASES if case != 'original'},
-            'planar_speedup_from_direct_medians': {
-                'fresh': cases['direct_fresh']['median_seconds'] / cases['planar_fresh']['median_seconds'],
+            'homegrown_speedup_from_direct_medians': {
+                'fresh': cases['direct_fresh']['median_seconds'] / cases['homegrown_fresh']['median_seconds'],
                 'warm_different_day': cases['direct_warm_different_day']['median_seconds']
-                / cases['planar_warm_different_day']['median_seconds']},
+                / cases['homegrown_warm_different_day']['median_seconds']},
         }
     return summaries
 
@@ -225,7 +216,7 @@ def main(argv=None):
     input_hash = profile_cpu.warm_file_and_hash(args.file)
     hashes = source_hashes()
     analyzer_class = load_analyzer_class()
-    native = native_build_metadata()
+    backend = backend_metadata()
     dependencies = {'pd': persistence.pd, 'np': persistence.np,
                     'gd': persistence.gd, 'Delaunay': persistence.Delaunay}
     original = profile_cpu.compile_functions(profile_cpu.SOURCE_PATH.read_text(), dependencies)['compute_data']
@@ -244,28 +235,28 @@ def main(argv=None):
                                    ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS',
                                     'NUMEXPR_NUM_THREADS', 'VECLIB_MAXIMUM_THREADS')},
         },
-        'native_build': native, 'timed_dates': args.dates, 'timing_repeats': args.repeats,
+        'homegrown_backend': backend, 'timed_dates': args.dates, 'timing_repeats': args.repeats,
     }
     methodology = {
         'timer': 'time.perf_counter; wall-clock seconds',
         'filesystem_cache': 'Warm: preflight parses the input and hashing reads source/input files before measurements; no filesystem cache flush',
         'original': 'Complete unmodified AST-extracted compute_data with original file/date helpers',
         'direct_fresh': 'Fresh direct engine, no disk cache: constructor through first compute_data return',
-        'planar_fresh': 'Fresh planar engine, no disk cache: constructor through first compute_data return',
-        'planar_disk_hit': 'Fresh planar engine using the already populated temporary persistent cache: constructor through first compute_data return',
+        'homegrown_fresh': 'Fresh homegrown engine, no disk cache: constructor through first compute_data return',
+        'homegrown_disk_hit': 'Fresh homegrown engine using the already populated temporary persistent cache: constructor through first compute_data return',
         'direct_warm_different_day': 'One complete query on an existing direct engine after an untimed query for a distinct date; no disk cache',
-        'planar_warm_different_day': 'One complete query on an existing planar engine after an untimed query for a distinct date; no disk cache',
-        'planar_cli_disk_hit': 'Wall time for a fresh Python process with explicit --method planar and --cache-dir, including imports, startup, cache loading, calculation, JSON output, process exit and parent JSON parsing',
-        'cache_creation': 'Separately timed constructor and first planar query into an empty temporary cache; includes input parsing and geometry preparation; compared to the first timed original for the same date',
+        'homegrown_warm_different_day': 'One complete query on an existing homegrown engine after an untimed query for a distinct date; no disk cache',
+        'homegrown_cli_disk_hit': 'Wall time for a fresh Python process with explicit --method homegrown and --cache-dir, including imports, startup, cache loading, calculation, JSON output, process exit and parent JSON parsing',
+        'cache_creation': 'Separately timed constructor and first homegrown query into an empty temporary cache; includes input parsing and geometry preparation; compared to the first timed original for the same date',
         'cache_scope': 'TemporaryDirectory is cleaned after all trials; disk files hold prepared data/geometry, never completed daily results; no user cache paths appear in report',
         'order': 'Rotate start among the seven cases by repetition index; cache creation and every trial run sequentially with no concurrent jobs started by the benchmark',
-        'excluded_from_in_process': ['dependency imports', 'process startup', 'native compilation',
+        'excluded_from_in_process': ['dependency imports', 'process startup', 'Numba compilation',
                                      'benchmark preflight', 'hashing', 'original AST extraction',
                                      'comparison checks', 'report serialization', 'analyzer destruction',
                                      'GUI', 'plotting', 'wind data'],
-        'native_build': 'Explicit prebuild is required and excluded from all timings; cache creation loads the prebuilt native library before trials',
+        'homegrown_backend': 'Numba compilation (if used) happens during cache creation, before the timed trials',
         'exactness': 'Every complete returned [depths, split, displacement] list must equal the same-repeat original exactly; CLI date also checked; signed zeros compare equal',
-        'diagram_validation': 'This latency benchmark checks complete returned scores; run compare_daily.py --validation-only --method planar separately for full daily diagram validation',
+        'diagram_validation': 'This latency benchmark checks complete returned scores; run compare_daily.py --validation-only --method homegrown separately for full daily diagram validation',
         'speedup_scope': 'Original ratios use the in-process original median; the CLI ratio additionally includes its documented process/startup/JSON overhead. Planar-versus-direct ratios compare matching fresh or warm in-process scopes',
         'exit_requirement': 'All repetitions, cache creation, original repeat consistency, input immutability and source immutability must pass',
     }

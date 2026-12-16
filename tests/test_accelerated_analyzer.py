@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
-import superpov_compute as computation
+import superpov.compute as computation
 from test_daily_analyzer import DATES, RESOLUTION, write_winter, original_calculation
 
 
@@ -68,37 +68,47 @@ class AcceleratedAnalyzerTests(unittest.TestCase):
         analyzer = computation.DailyAnalyzer(RESOLUTION, cache_dir=unavailable)
         self.assertEqual(analyzer.compute_data(DATES[0], [self.path]), expected)
 
-    def test_auto_falls_back_when_optional_native_backend_missing(self):
-        from superpov_planar import NativeUnavailable
-        with patch('superpov_planar.native_available', return_value=False):
-            analyzer = self.analyzer(method='auto')
-            self.assertEqual(analyzer.method, 'direct')
-            self.assertEqual(analyzer.compute_data(DATES[0], [self.path]),
-                             self.analyzer().compute_data(DATES[0], [self.path]))
-            with self.assertRaises(NativeUnavailable):
-                self.analyzer(method='planar')
+    def test_auto_uses_homegrown_persistence(self):
+        analyzer = self.analyzer(method='auto')
+        self.assertEqual(analyzer.method, 'homegrown')
+        self.assertEqual(analyzer.compute_data(DATES[0], [self.path]),
+                         self.analyzer().compute_data(DATES[0], [self.path]))
+        with self.assertRaises(ValueError):
+            self.analyzer(method='planar')  # The C++ backend has been removed.
 
-    def test_planar_disk_hit_new_process_avoids_heavy_optional_imports(self):
-        from superpov_planar import native_available
-        if not native_available():
-            self.skipTest('Build optional CPU backend with python superpov_planar.py --build')
-        expected = self.analyzer('planar').compute_data(DATES[0], [self.path])
-        script = '''import json, sys
-from superpov_compute import DailyAnalyzer
-result = DailyAnalyzer((4, 8), method='planar', cache_dir=sys.argv[2]).compute_data(sys.argv[3], [sys.argv[1]])
-print(json.dumps({'result': result, 'heavy': [name for name in ('pandas', 'scipy', 'gudhi') if name in sys.modules]}))
+    def test_disk_hit_new_process_avoids_heavy_optional_imports(self):
+        for method in ('auto',):
+            with self.subTest(method=method):
+                expected = self.analyzer(method).compute_data(DATES[0], [self.path])
+                script = '''import json, sys
+from superpov.compute import DailyAnalyzer
+result = DailyAnalyzer((4, 8), method=sys.argv[4], cache_dir=sys.argv[2]).compute_data(sys.argv[3], [sys.argv[1]])
+heavy = ['pandas', 'gudhi'] + ([] if 'numba' in sys.modules else ['scipy'])  # Numba loads SciPy itself.
+print(json.dumps({'result': result, 'heavy': [name for name in heavy if name in sys.modules]}))
 '''
-        run = subprocess.run([sys.executable, '-c', script, str(self.path), str(self.cache), DATES[0]],
-                             capture_output=True, text=True, check=True)
+                run = subprocess.run([sys.executable, '-c', script, str(self.path), str(self.cache),
+                                      DATES[0], method], capture_output=True, text=True, check=True)
+                actual = json.loads(run.stdout)
+                self.assertEqual(actual['result'], expected)
+                self.assertEqual(actual['heavy'], [])
+
+    def test_application_engine_runs_when_gudhi_is_not_installed(self):
+        expected = self.analyzer('direct').compute_data(DATES[0], [self.path])
+        script = '''import json, sys
+sys.modules['gudhi'] = None  # Any attempt to import GUDHI now fails.
+from superpov.compute import DailyAnalyzer
+analyzer = DailyAnalyzer((4, 8))
+result = analyzer.compute_data(sys.argv[2], [sys.argv[1]])
+print(json.dumps({'result': result, 'method': analyzer.method}))
+'''
+        run = subprocess.run([sys.executable, '-c', script, str(self.path), DATES[0]],
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
         actual = json.loads(run.stdout)
-        self.assertEqual(actual['result'], expected)
-        self.assertEqual(actual['heavy'], [])
+        self.assertEqual(actual, {'result': expected, 'method': 'homegrown'})
 
     def test_tied_leading_polar_features_preserve_direct_displacement(self):
-        from superpov_planar import native_available
-        if not native_available():
-            self.skipTest('Build optional CPU backend with python superpov_planar.py --build')
-        # The raw native order selects death=0 (displacement=1); GUDHI selects
+        # Merge order alone selects death=0 (displacement=1); GUDHI selects
         # death=1 (displacement=0). Both leading features have lifetime=2.
         field = [0, 0, 4, 1, 2, 5, 1, 4, 0, 0, 0, 1, 2, 0, 3, 4,
                  3, 0, 4, 0, 3, 5, 2, 2, 1, 1, 1, 0, 4, 2, 5, 2]
@@ -106,9 +116,8 @@ print(json.dumps({'result': result, 'heavy': [name for name in ('pandas', 'scipy
         frame['data'] = np.tile(field, len(DATES))
         frame.to_csv(self.path, sep='\t', index=False)
         expected = self.analyzer('direct').analyze(DATES[0], [self.path])
-        actual = self.analyzer('planar').analyze(DATES[0], [self.path])
         self.assertEqual(expected[1]['disp'], 0.)
-        self.assertEqual(actual, expected)
+        self.assertEqual(self.analyzer('homegrown').analyze(DATES[0], [self.path]), expected)
 
 
 if __name__ == '__main__':

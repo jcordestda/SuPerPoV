@@ -30,28 +30,30 @@ import time
 from input_validation import validate_frame, validate_output_path
 
 
-SOURCE_PATH = Path(__file__).resolve().parents[1] / "SuPerPoV3.1.0.py"
+SOURCE_PATH = Path(__file__).resolve().parents[1] / "SuPerPoV.py"
 FUNCTION_NAMES = ("correct_df", "date_index_returner", "compute_data")
 # These ranges deliberately describe this source revision. Refuse unmapped or
 # straddling statements instead of silently attributing changed code incorrectly.
+# Line numbers as if compute_data starts on line 206; shifted to wherever it is now.
+STAGES_DEF_LINE = 206
 STAGES = (
-    ("date_routing", 207, 214),
-    ("read_winter", 217, 217),
-    ("day_lookup", 220, 220),
-    ("extract_day", 222, 224),
-    ("polar_geometry", 227, 237),
-    ("polar_simplex_construction_and_assignment", 239, 250),
-    ("polar_make_filtration", 251, 251),
-    ("polar_extend_filtration", 252, 252),
-    ("polar_persistence", 253, 253),
-    ("polar_diagram_processing", 256, 261),
-    ("duplicate_grid_values", 264, 265),
-    ("grid_geometry", 267, 273),
-    ("grid_simplex_construction_and_assignment", 275, 286),
-    ("grid_make_filtration", 287, 287),
-    ("grid_extend_filtration", 288, 288),
-    ("grid_persistence", 289, 289),
-    ("grid_diagram_processing_and_scores", 292, 318),
+    ("date_routing", 207, 216),
+    ("read_winter", 219, 219),
+    ("day_lookup", 222, 222),
+    ("extract_day", 224, 226),
+    ("polar_geometry", 229, 239),
+    ("polar_simplex_construction_and_assignment", 241, 252),
+    ("polar_make_filtration", 253, 253),
+    ("polar_extend_filtration", 254, 254),
+    ("polar_persistence", 255, 255),
+    ("polar_diagram_processing", 258, 263),
+    ("duplicate_grid_values", 266, 267),
+    ("grid_geometry", 269, 275),
+    ("grid_simplex_construction_and_assignment", 277, 288),
+    ("grid_make_filtration", 289, 289),
+    ("grid_extend_filtration", 290, 290),
+    ("grid_persistence", 291, 291),
+    ("grid_diagram_processing_and_scores", 294, 320),
 )
 
 
@@ -80,6 +82,7 @@ def compile_functions(source_text, dependencies, instrumented=False):
         raise ValueError("Expected calculation function definitions were not found")
     if instrumented:
         compute = functions[-1]
+        shift = compute.lineno - STAGES_DEF_LINE
         original_statements = list(compute.body)
         original_dump = [ast.dump(node) for node in original_statements]
         wrapped = []
@@ -87,9 +90,9 @@ def compile_functions(source_text, dependencies, instrumented=False):
         for name, first_line, last_line in STAGES:
             statements = [
                 node for node in original_statements
-                if first_line <= node.lineno <= last_line
+                if first_line + shift <= node.lineno <= last_line + shift
             ]
-            if not statements or any(node.end_lineno > last_line for node in statements):
+            if not statements or any(node.end_lineno > last_line + shift for node in statements):
                 raise ValueError(f"Source no longer matches stage {name!r}")
             assigned.extend(statements)
             context = ast.Call(

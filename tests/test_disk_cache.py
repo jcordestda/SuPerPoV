@@ -10,9 +10,9 @@ import zipfile
 import numpy as np
 
 try:
-    import superpov_cache as cache_module
+    import superpov.cache as cache_module
 except ModuleNotFoundError as error:
-    if error.name != 'superpov_cache':
+    if error.name not in ('superpov', 'superpov.cache'):
         raise
     cache_module = None
 

@@ -160,7 +160,7 @@ def main():
         parser.error(f'Input file does not exist: {args.file}')
     destination=args.output or Path(__file__).resolve().parent / 'results' / ('persistence_all_days.json' if args.all else 'persistence_comparison.json')
     try:
-        destination=validate_output_path(destination,(args.file,Path(__file__),DATA.parent/'SuPerPoV3.1.0.py'))
+        destination=validate_output_path(destination,(args.file,Path(__file__),DATA.parent/'SuPerPoV.py'))
     except ValueError as error:
         parser.error(str(error))
     try:

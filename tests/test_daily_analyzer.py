@@ -15,9 +15,9 @@ import pandas as pd
 from scipy.spatial import Delaunay
 
 try:
-    import superpov_compute as computation
+    import superpov.compute as computation
 except ModuleNotFoundError as error:
-    if error.name != 'superpov_compute':
+    if error.name not in ('superpov', 'superpov.compute'):
         raise
     computation = None
 
@@ -40,7 +40,7 @@ def write_winter(path, pressure=10, seed=3, dates=DATES):
 
 
 def original_calculation():
-    source = Path(__file__).resolve().parents[1] / 'SuPerPoV3.1.0.py'
+    source = Path(__file__).resolve().parents[1] / 'SuPerPoV.py'
     tree = ast.parse(source.read_text())
     names = {'correct_df', 'date_index_returner', 'compute_data'}
     definitions = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names]

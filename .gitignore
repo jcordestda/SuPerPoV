@@ -1,5 +1,25 @@
-# Local downloaded winter data and Python caches.
-/gph_winter_*.txt
+# Python
 __pycache__/
 *.py[cod]
-/.superpov-cache/
+
+# Compiled libraries
+*.so
+*.dylib
+*.dll
+
+# Data cache created when SuPerPoV runs
+.superpov-cache/
+
+# Virtual environments
+.venv/
+venv/
+benchmarks/.venv/
+
+# OS clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Data, if you keep it inside the repo folder
+gph_*/
+u1060.txt

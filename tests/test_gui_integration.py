@@ -12,15 +12,16 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-SOURCE = ROOT / 'SuPerPoV3.1.0.py'
+SOURCE = ROOT / 'SuPerPoV.py'
 
 
 class GuiCacheIntegration(unittest.TestCase):
     def main_fragments(self):
         nodes = ast.parse(SOURCE.read_text()).body
         starts = [index for index, node in enumerate(nodes)
-                  if isinstance(node, ast.ImportFrom) and node.module == 'superpov_compute']
-        self.assertEqual(len(starts), 1, 'GUI setup must import the cached analyzer once')
+                  if isinstance(node, ast.Assign)
+                  and any(isinstance(target, ast.Name) and target.id == 'analyzer' for target in node.targets)]
+        self.assertEqual(len(starts), 1, 'GUI setup must create the cached analyzer once')
         start = starts[0]
         stop = next(index for index in range(start + 1, len(nodes))
                     if isinstance(nodes[index], ast.Assign)
@@ -37,8 +38,8 @@ class GuiCacheIntegration(unittest.TestCase):
 
     def test_plot_and_daily_results_share_one_cache_and_route_selected_pressures(self):
         setup, daily = self.main_fragments()
-        from superpov_compute import DailyAnalyzer
-        import superpov_compute
+        from superpov.compute import DailyAnalyzer
+        import superpov.compute as superpov_compute
 
         resolution = (3, 4)
         dates = ['1965-11-01', '1965-11-02']
@@ -68,7 +69,8 @@ class GuiCacheIntegration(unittest.TestCase):
                         instances.append(analyzer)
                         return analyzer
 
-                    namespace = {'np': np, 'date': dates[0], 'resolution': resolution,
+                    namespace = {'np': np, 'DailyAnalyzer': create_analyzer,
+                                 'date': dates[0], 'resolution': resolution,
                                  'plot_type': 50, 'pressures': selected, 'sorted_dates': dates}
                     namespace.update({f'txt_files{pressure}': paths for pressure, paths in files.items()})
                     namespace.update({f'all_data{pressure}': [] for pressure in files})

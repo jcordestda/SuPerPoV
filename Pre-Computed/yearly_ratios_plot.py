@@ -32,7 +32,7 @@ def ask_year_GUI():
    entry.focus_force()
    def on_submit(event = None):
       year = year_var.get().strip()
-      if len(year) != 4:
+      if len(year) != 4 or not year.isdigit():
          messagebox.showerror("Invalid Date", "Please enter a valid year of the form YYYY:")
          entry.focus_force()
          return
@@ -78,7 +78,7 @@ for item in array:
          NWD_S_data.append(item[0][1] / 100)
 
 
-disp_ratios = [(item[0 / 100) for item in ratio_data]
+disp_ratios = [(item[0] / 100) for item in ratio_data]
 split_ratios = [(item[1] / 100) for item in ratio_data]
 
 fig = plt.figure(figsize = (15,7), layout = 'constrained')
@@ -90,7 +90,7 @@ disp_ax = subfigs[1].subplots(1,1)
 
 split_ax.plot(dates, split_ratios, marker = "o", linestyle = "dashed")
 split_ax.scatter(neg_wind_dates, NWD_S_data, marker = "s", c = "red", zorder  = 3)
-split_ax.set_ylim(0,105)
+split_ax.set_ylim(0,1.05)
 split_ax.set_ylabel("Split Score")
 split_ax.tick_params(axis = 'x', labelrotation = 60)
 split_labels = split_ax.get_xticklabels()
@@ -100,7 +100,7 @@ for i, label in enumerate(split_labels):
 
 disp_ax.plot(dates, disp_ratios, marker = "o", linestyle = "dashed")
 disp_ax.scatter(neg_wind_dates, NWD_D_data, marker = "s", c = "red", zorder  = 3)
-disp_ax.set_ylim(0,105)
+disp_ax.set_ylim(0,1.05)
 disp_ax.set_ylabel("Displacement Score")
 disp_ax.tick_params(axis = 'x', labelrotation = 60)
 disp_labels = disp_ax.get_xticklabels()
