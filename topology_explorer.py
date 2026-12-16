@@ -10,6 +10,12 @@ An interactive window for looking at representative cycles and vineyards:
   panel shows the vines, and the map colours each bar by its vine, so the same
   feature has the same colour in both panels. Click the vineyard to jump to a day.
 
+Speed: a day's cycles take a fraction of a second. They are computed in the
+background, kept in memory, and the next and previous days are prepared ahead,
+so stepping with the arrows is usually instant. A spinning bar and a timer at the
+bottom show when it is working. Numba (pip install numba) makes the vineyard about
+ten times faster; the cycles do not need it.
+
 Run:  python topology_explorer.py            (data in or next to the SuPerPoV folder)
       python topology_explorer.py --data PATH
 """
@@ -17,7 +23,10 @@ import argparse
 import glob
 import os
 import re
+import collections
+import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
@@ -32,7 +41,7 @@ from matplotlib.patches import Circle
 import pandas as pd
 
 from superpov.compute import DailyAnalyzer
-from superpov.cycles import CycleEngine
+from superpov.cycles import CycleEngine, HAVE_NUMBA
 from superpov.vineyard import compute_vineyard, rank_swaps
 
 VINE_COLORS = ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9"]
@@ -77,11 +86,24 @@ class Explorer:
         self.vineyard = None
         self.vine_color = {}
         self.day = 0
+        self.token = 0                       # changes with each loaded winter
+        self.cache = {}                      # (day, tie, core %) -> computed bars
+        self.jobs = collections.deque()      # pending (key, priority) for the worker
+        self.job_cv = threading.Condition()
+        self.busy = {}                       # what is running -> start time
+        self._slider_after = None
+        self.ui_queue = queue.Queue()        # background threads never touch Tk; they post here
+        self.vine_running = False
+        threading.Thread(target=self._worker, daemon=True).start()
         script = os.path.dirname(os.path.abspath(__file__))
         self.data_var = tk.StringVar(value=data_folder or script)
         self._build_controls()
         self._build_figure()
         self.scan_data()
+        self._tick()
+        if not HAVE_NUMBA:
+            self.status.set("Numba is not installed: cycles are fine, but the vineyard will be slow "
+                            "(pip install numba).")
 
     # ---------------------------------------------------------------- layout
     def _build_controls(self):
@@ -112,7 +134,7 @@ class Explorer:
         e.pack(side="left", padx=4); e.bind("<Return>", lambda ev: self.goto_date())
         tk.Button(row, text=">", width=2, command=lambda: self.step(1)).pack(side="left")
         self.day_scale = tk.Scale(f, from_=0, to=180, orient="horizontal", showvalue=False,
-                                  length=250, command=lambda v: self.set_day(int(float(v))))
+                                  length=250, command=self.on_slider)
         self.day_scale.pack(fill="x", pady=4)
 
         f = tk.LabelFrame(left, text="REPRESENTATIVE CYCLES", padx=8, pady=6)
@@ -153,6 +175,8 @@ class Explorer:
         self.vine_btn.pack(fill="x", pady=3)
         self.progress = ttk.Progressbar(f, length=240, mode="determinate")
         self.progress.pack(fill="x")
+        self.vine_eta = tk.StringVar(value="")
+        tk.Label(f, textvariable=self.vine_eta, fg="gray30").pack(anchor="w")
         self.swap_var = tk.BooleanVar(value=True)
         tk.Checkbutton(f, text="Mark swaps of the two longest vines", variable=self.swap_var,
                        command=self.draw_vineyard).pack(anchor="w")
@@ -168,8 +192,13 @@ class Explorer:
 
         tk.Button(left, text="Save figure...", command=self.save_figure).pack(fill="x", pady=4)
         self.status = tk.StringVar(value="")
-        tk.Label(self.root, textvariable=self.status, anchor="w", fg="gray25").grid(
-            row=1, column=0, columnspan=2, sticky="we", padx=8)
+        bar = tk.Frame(self.root)
+        bar.grid(row=1, column=0, columnspan=2, sticky="we", padx=8, pady=(0, 4))
+        self.spinner = ttk.Progressbar(bar, mode="indeterminate", length=90)
+        self.spinner.pack(side="left")
+        self.busy_text = tk.StringVar(value="Ready")
+        tk.Label(bar, textvariable=self.busy_text, width=46, anchor="w", fg="#0b4f8a").pack(side="left", padx=6)
+        tk.Label(bar, textvariable=self.status, anchor="w", fg="gray25").pack(side="left", fill="x")
 
     def _build_figure(self):
         self.fig = plt.Figure(figsize=(9.6, 8.4), dpi=100)
@@ -210,22 +239,120 @@ class Explorer:
             self.winter_var.set(self.winter_box["values"][0])
 
     def load_winter(self):
+        if not self.winter_var.get():
+            return
         y = int(self.winter_var.get()[:4])
         path = self.winter_files[y]
-        self.status.set(f"Loading winter {self.winter_var.get()} ...")
-        self.root.update_idletasks()
-        self.dates = [d.strftime("%Y-%m-%d") for d in pd.date_range(f"{y}-11-01", f"{y + 1}-04-30")]
-        self.fields = np.array([self.analyzer.get_values(d, [path]) for d in self.dates])
-        rows = []
-        for d in self.dates:
-            _, sc = self.analyzer.analyze(d, [path])
-            rows.append((sc["split"] or 0.0, sc["disp"] or 0.0))
-        self.scores = np.array(rows)
-        self.vineyard = None; self.vine_color = {}
-        self.day_scale.configure(to=len(self.dates) - 1)
-        self.status.set(f"Winter {self.winter_var.get()}: {len(self.dates)} days loaded.")
-        self.draw_vineyard()
-        self.set_day(self.day if self.day < len(self.dates) else 0)
+        name = self.winter_var.get()
+        self._busy_start("load", f"Loading winter {name} and its scores")
+
+        def work():
+            dates = [d.strftime("%Y-%m-%d") for d in pd.date_range(f"{y}-11-01", f"{y + 1}-04-30")]
+            fields = np.array([self.analyzer.get_values(d, [path]) for d in dates])
+            rows = []
+            for d in dates:
+                _, sc = self.analyzer.analyze(d, [path])
+                rows.append((sc["split"] or 0.0, sc["disp"] or 0.0))
+            return dates, fields, np.array(rows)
+
+        def done(result):
+            self.dates, self.fields, self.scores = result
+            self.token += 1
+            self.cache.clear(); self.vineyard = None; self.vine_color = {}
+            self.day_scale.configure(to=len(self.dates) - 1)
+            self._busy_stop("load")
+            self.status.set(f"Winter {name}: {len(self.dates)} days loaded.")
+            self.draw_vineyard()
+            if self._pending_date in self.dates:
+                self.set_day(self.dates.index(self._pending_date))
+            else:
+                self.set_day(self.day if self.day < len(self.dates) else 0)
+            self._pending_date = None
+            if self._pending_vineyard:
+                self._pending_vineyard = False
+                self.start_vineyard()
+
+        self._run_in_background(work, done, "load")
+
+    # ------------------------------------------------------------- background
+    _pending_date = None
+    _pending_vineyard = False
+
+    def _run_in_background(self, work, done, label):
+        def run():
+            try:
+                result = work()
+            except Exception as err:  # report, keep the window alive
+                message = f"Error: {err}"
+                self.ui_queue.put(lambda: (self._busy_stop(label), self.status.set(message)))
+                return
+            self.ui_queue.put(lambda: done(result))
+        threading.Thread(target=run, daemon=True).start()
+
+    def _busy_start(self, key, text):
+        self.busy[key] = (time.time(), text)
+        self.spinner.start(12)
+        self.root.configure(cursor="watch")
+
+    def _busy_stop(self, key):
+        self.busy.pop(key, None)
+        if not self.busy:
+            self.spinner.stop()
+            self.busy_text.set("Ready")
+            self.root.configure(cursor="")
+
+    def _tick(self):
+        while True:
+            try:
+                self.ui_queue.get_nowait()()
+            except queue.Empty:
+                break
+        if self.busy:
+            parts = [f"{text}... {time.time() - t0:.1f} s" for t0, text in self.busy.values()]
+            self.busy_text.set("  |  ".join(parts))
+        self.root.after(50, self._tick)
+
+    def _key(self, day):
+        return (self.token, day, self.tie_var.get(), int(self.core_var.get()))
+
+    def _worker(self):
+        """One background thread computes the cycles of requested and nearby days."""
+        while True:
+            with self.job_cv:
+                while not self.jobs:
+                    self.job_cv.wait()
+                key = self.jobs.popleft()
+            token, day, tie, core = key
+            fields = self.fields
+            if key in self.cache or token != self.token or fields is None or day >= len(fields):
+                continue
+            try:
+                bars = self.engine.representatives(fields[day], k=3, tie=tie, core_fraction=core / 100)
+                for bar in bars:
+                    bar["rim_area"] = self._area(self.engine.region_of_cycle(bar["R_edges"]))
+                    bar["V_area"] = self._area(self.engine.region_of_cycle(bar["V_edges"]))
+            except Exception as err:
+                bars = err
+            self.cache[key] = bars
+            self.ui_queue.put(lambda k=key: self._job_done(k))
+
+    def _enqueue(self, key, urgent=False):
+        with self.job_cv:
+            if key in self.jobs:
+                self.jobs.remove(key)
+            (self.jobs.appendleft if urgent else self.jobs.append)(key)
+            self.job_cv.notify()
+
+    def _job_done(self, key):
+        if key == self._key(self.day):
+            self._busy_stop("cycles")
+            self.draw_day()
+            self._prefetch()
+
+    def _prefetch(self):
+        for d in (self.day + 1, self.day - 1, self.day + 2, self.day - 2, self.day + 3):
+            if 0 <= d < len(self.dates) and self._key(d) not in self.cache:
+                self._enqueue(self._key(d))
 
     # ----------------------------------------------------------------- dates
     def set_day(self, day):
@@ -233,9 +360,26 @@ class Explorer:
             return
         self.day = max(0, min(day, len(self.dates) - 1))
         self.date_var.set(self.dates[self.day])
-        if int(float(self.day_scale.get())) != self.day:
-            self.day_scale.set(self.day)
+        self._setting_scale = True
+        self.day_scale.set(self.day)
+        self._setting_scale = False
         self.redraw()
+
+    def on_slider(self, value):
+        """Move the date label at once; compute only when the slider rests for 0.3 s."""
+        if getattr(self, "_setting_scale", False) or self.fields is None:
+            return
+        day = int(float(value))
+        if day == self.day and self._slider_after is None:
+            return  # the slider only echoed a day set by the arrows or a click
+        self.date_var.set(self.dates[day])
+        if self._slider_after is not None:
+            self.root.after_cancel(self._slider_after)
+        self._slider_after = self.root.after(300, lambda: self._slider_rest(day))
+
+    def _slider_rest(self, day):
+        self._slider_after = None
+        self.set_day(day)
 
     def step(self, delta):
         self.set_day(self.day + delta)
@@ -258,15 +402,21 @@ class Explorer:
         self.progress["value"] = 0
         step = float(self.step_var.get())
 
-        def work():
-            def prog(done, total):
-                self.root.after(0, lambda: self.progress.configure(value=100 * done / total))
-            vy = compute_vineyard(self.surface, self.fields, step_m=step, progress=prog)
-            self.root.after(0, lambda: self.vineyard_done(vy))
-        threading.Thread(target=work, daemon=True).start()
-        self.status.set("Computing vineyard ...")
+        t0 = time.time()
+        self._busy_start("vineyard", "Computing vineyard")
+        fields = self.fields
+
+        def prog(done, total):
+            left = (time.time() - t0) / done * (total - done)
+            text = f"{done} of {total} day-pairs, about {int(left // 60)} min {int(left % 60):02d} s left"
+            self.ui_queue.put(lambda: (self.progress.configure(value=100 * done / total), self.vine_eta.set(text)))
+
+        self._run_in_background(lambda: compute_vineyard(self.surface, fields, step_m=step, progress=prog),
+                                self.vineyard_done, "vineyard")
 
     def vineyard_done(self, vy):
+        self._busy_stop("vineyard")
+        self.vine_eta.set("Done.")
         self.vineyard = vy
         life = vy.lifetimes()
         longest = sorted(life, key=lambda v: -life[v][2])
@@ -286,8 +436,19 @@ class Explorer:
 
     # ----------------------------------------------------------------- drawing
     def redraw(self):
+        """Draw the current day from memory, or ask the background worker for it."""
         if self.fields is None:
             return
+        key = self._key(self.day)
+        if key in self.cache:
+            self._busy_stop("cycles")
+            self.draw_day()
+            self._prefetch()
+        else:
+            self._busy_start("cycles", f"Computing cycles for {self.dates[self.day]}")
+            self._enqueue(key, urgent=True)
+
+    def draw_day(self):
         vals = self.fields[self.day]
         ax = self.ax_map; ax.clear()
         lim = 2 * 6371 * np.sin(np.radians(45)) / 1e3
@@ -295,11 +456,10 @@ class Explorer:
         circ = Circle((0, 0), lim, fill=False, lw=0.6, color="#6B6B6B"); ax.add_patch(circ)
         for a in (cf.collections if hasattr(cf, "collections") else [cf]):
             a.set_clip_path(circ)
-        try:
-            bars = self.engine.representatives(vals, k=int(self.k_var.get()), tie=self.tie_var.get(),
-                                               core_fraction=int(self.core_var.get()) / 100)
-        except Exception as err:  # keep the window alive while experimenting
-            self.status.set(f"Could not compute cycles: {err}"); bars = []
+        bars = self.cache.get(self._key(self.day), [])
+        if isinstance(bars, Exception):
+            self.status.set(f"Could not compute cycles: {bars}"); bars = []
+        bars = bars[:int(self.k_var.get())]
         self.table.delete(*self.table.get_children())
         for rank, bar in enumerate(bars, 1):
             vine = self.vine_of(bar)
@@ -316,8 +476,7 @@ class Explorer:
             ax.plot(self.engine.x[m] / 1e3, self.engine.y[m] / 1e3, marker="x", color=color, ms=7, mew=2)
             ax.annotate(str(rank), (self.engine.x[m] / 1e3, self.engine.y[m] / 1e3), xytext=(5, 5),
                         textcoords="offset points", color=color, fontsize=10, fontweight="bold")
-            rim_area = self._area(self.engine.region_of_cycle(bar["R_edges"]))
-            v_area = self._area(self.engine.region_of_cycle(bar["V_edges"]))
+            rim_area, v_area = bar["rim_area"], bar["V_area"]
             self.table.insert("", "end", values=(rank, "-" if vine is None else vine,
                                                  f"{bar['persistence']:.0f}", f"{rim_area:.1f}",
                                                  f"{v_area / rim_area:.2f}" if rim_area else "-"))
@@ -395,16 +554,14 @@ def main():
     root = tk.Tk()
     app = Explorer(root, args.data)
     if args.winter:
+        app._pending_date = args.date
+        app._pending_vineyard = args.vineyard
         app.winter_var.set(args.winter); app.load_winter()
-        if args.date:
-            app.date_var.set(args.date); app.goto_date()
-        if args.vineyard:
-            app.start_vineyard()
     if args.screenshot:
         import subprocess
 
         def shoot():
-            if args.vineyard and app.vineyard is None:
+            if app.fields is None or app.busy or (args.vineyard and app.vineyard is None):
                 root.after(1000, shoot); return
             root.update(); root.after(1500, lambda: (subprocess.run(["import", "-window", "root", args.screenshot]),
                                                      root.destroy()))
